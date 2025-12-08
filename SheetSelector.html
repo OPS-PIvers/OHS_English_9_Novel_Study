@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <!-- Use Google's standard CSS for add-ons for a native look -->
+    <link rel="stylesheet" href="https://ssl.gstatic.com/docs/script/css/add-ons1.css">
+    <style>
+      body { padding: 15px; font-family: Roboto, Arial, sans-serif; }
+      #dropdown { width: 100%; margin: 8px 0 15px 0; }
+      #button-bar { display: flex; justify-content: flex-end; }
+      #loading { display: none; margin-right: 10px; align-self: center; font-size: 0.9em; }
+      /* Error message style */
+      #error-message { color: red; margin-top: 10px; font-size: 0.9em; }
+    </style>
+  </head>
+  <body>
+    <p>Select a class sheet to process:</p>
+    
+    <!-- The dropdown menu -->
+    <select id="dropdown">
+      <option disabled selected>Loading sheets...</option>
+    </select>
+    
+    <div id="button-bar">
+      <div id="loading">Processing...</div>
+      <button class="action" id="okButton">OK</button>
+      <button id="cancelButton">Cancel</button>
+    </div>
+
+    <!-- For showing errors -->
+    <div id="error-message"></div>
+
+    <script>
+      // This variable is injected by the server (from showSheetSelector)
+      const taskKey = '<?!= taskKey ?>';
+      
+      const okBtn = document.getElementById('okButton');
+      const cancelBtn = document.getElementById('cancelButton');
+      const dropdown = document.getElementById('dropdown');
+      const loading = document.getElementById('loading');
+      const errorMessage = document.getElementById('error-message');
+
+      // 1. When the dialog loads, call the server to get the sheet names
+      window.addEventListener('load', function() {
+        google.script.run
+          .withSuccessHandler(populateDropdown)
+          .withFailureHandler(showLoadError)
+          .getAvailableSheetNames();
+      });
+
+      // 2. Success handler: Fill the dropdown with the names
+      function populateDropdown(sheetNames) {
+        dropdown.innerHTML = ''; // Clear "Loading..."
+        if (sheetNames && sheetNames.length > 0) {
+          sheetNames.forEach(function(name) {
+            const option = document.createElement('option');
+            option.value = name; // e.g., "Ivers"
+            option.text = name; // e.g., "Ivers"
+            dropdown.appendChild(option);
+          });
+        } else {
+          // No sheets found in the config
+          dropdown.innerHTML = '<option disabled>No sheets found</option>';
+          okBtn.disabled = true;
+        }
+      }
+
+      // 3. Handle the "OK" button click
+      okBtn.addEventListener('click', function() {
+        const selectedSheet = dropdown.value;
+        if (selectedSheet) {
+          // Show a "Processing..." message and disable buttons
+          loading.style.display = 'inline-block';
+          okBtn.disabled = true;
+          cancelBtn.disabled = true;
+          errorMessage.textContent = ''; // Clear old errors
+
+          // Send the selected sheet and task key back to the server
+          google.script.run
+            .withSuccessHandler(closeDialog)
+            .withFailureHandler(showRunError)
+            .runCollectionFromDialog(selectedSheet, taskKey);
+        }
+      });
+
+      // 4. Handle the "Cancel" button click
+      cancelBtn.addEventListener('click', function() {
+        google.script.host.close();
+      });
+
+      // 5. Success handler: Close the dialog
+      function closeDialog() {
+        google.script.host.close();
+      }
+
+      // --- Error Handlers ---
+
+      // 6. Called if server fails to send the list of sheets
+      function showLoadError(error) {
+        dropdown.innerHTML = `<option disabled>Error loading sheets</option>`;
+        errorMessage.textContent = 'Error: ' + error.message;
+        console.error('Error loading sheets:', error);
+        okBtn.disabled = true;
+      }
+      
+      // 7. Called if the main collection process fails
+      function showRunError(error) {
+        // Re-enable UI so user can try again or cancel
+        loading.style.display = 'none';
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        
+        // Show the error in the dialog
+        errorMessage.textContent = 'Error: ' + error.message;
+        console.error('Error running collection:', error);
+      }
+    </script>
+  </body>
+</html>
