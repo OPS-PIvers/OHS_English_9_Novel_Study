@@ -135,40 +135,77 @@ check('a modified worksheet with different tab IDs is still read (label found on
 });
 
 // --- Update Student Information (Config.gs) ---
-function runSync(allRows, folderFiles) {
-  const written = {};
-  const sheetAll = {
-    getLastRow: () => allRows.length + 1,
-    getRange: (r, c, nr, nc) => {
-      if (nr !== undefined && c === 3) return { getValues: () => allRows.map(x => [`${x[0]} ${x[1]}`]) };
-      if (nr !== undefined) return { getValues: () => allRows.map(x => x.slice(0, 7)) };
-      return { getValue: () => allRows[r - 2][6], setValue: v => { allRows[r - 2][6] = v; written[r] = v; } };
-    },
+// rows: [First, Last, Name, Email, Teacher, Period, DocId]
+// files: [fileName, id, ownerEmail, [editorEmails]]
+function runSync(rows, files, outside = {}) {
+  const user = e => ({ getEmail: () => e });
+  const mkFile = ([name, id, owner, editors = []]) => ({
+    getName: () => name, getId: () => id,
+    getOwner: () => user(owner), getEditors: () => editors.map(user),
+  });
+  const it = arr => { let i = 0; return { hasNext: () => i < arr.length, next: () => arr[i++] }; };
+  let report = null;
+  const allSheet = {
+    getLastRow: () => rows.length + 1,
+    getRange: (r, c, nr) => nr !== undefined
+      ? { getValues: () => rows.map(x => x.slice()) }
+      : { setValue: v => { rows[r - 2][6] = v; } },
   };
   const setup = { getLastRow: () => 2, getRange: () => ({ getValues: () => [['c', 'url', 'FOLDER', 'Title']] }) };
-  const files = folderFiles.map(([name, id, t]) => ({ getName: () => `${name} - Title`, getId: () => id, getLastUpdated: () => new Date(t || 0) }));
-  const it = arr => { let i = 0; return { hasNext: () => i < arr.length, next: () => arr[i++] }; };
+  const check = {
+    clear() {}, setFrozenRows() {},
+    getRange: (r, c, nr, nc) => ({ setValues: v => { if (r === 2) report = v; return { setFontWeight() {} }; }, setFontWeight() {}, setValue() {} }),
+  };
   const c2 = {
     Logger: { log: () => {} }, MimeType: { GOOGLE_DOCS: 'doc' },
-    DriveApp: { getFolderById: () => ({ getFoldersByName: () => it([{ getName: () => 'Title', getFilesByType: () => it(files) }]) }) },
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: n => n === 'All Students' ? sheetAll : setup }) },
+    DriveApp: {
+      getFolderById: () => ({ getFoldersByName: () => it([{ getName: () => 'Title', getFilesByType: () => it(files.map(mkFile)) }]) }),
+      getFileById: id => { if (!outside[id]) throw new Error('not found'); return mkFile(outside[id]); },
+    },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({
+      getSheetByName: n => n === 'All Students' ? allSheet : n === 'Assignment Setup' ? setup : check,
+      insertSheet: () => check,
+    }) },
   };
   vm.createContext(c2);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Config.gs'), 'utf8'), c2);
   c2.processStudentDocs(true);
-  return written;
+  return report;
 }
+const stu = (first, last, email, id = '') => [first, last, `${first} ${last}`, email, 'Ivers', 2, id];
 
-check('sync fills empty Doc IDs and replaces one that is another student\'s file', () => {
-  const rows = [['Faith', 'Dynan', '', '', 'Ivers', 2, 'BLUM-DOC'], ['Micah', 'Blum', '', '', 'Ivers', 4, ''], ['Temperance', 'Allen', '', '', 'Ivers', 2, '']];
-  runSync(rows, [['Faith Dynan', 'DYNAN-DOC'], ['Micah Blum', 'BLUM-DOC'], ['Temperance Allen', 'ALLEN-DOC']]);
+check('sync matches docs by the student\'s email, not the file name', () => {
+  const rows = [stu('Faith', 'Dynan', 'fd@x', 'BLUM-DOC'), stu('Micah', 'Blum', 'mb@x'), stu('Temperance', 'Allen', 'ta@x')];
+  // File names are deliberately wrong: email decides.
+  runSync(rows, [['Micah Blum - Title', 'DYNAN-DOC', 'teacher@x', ['fd@x']], ['Faith Dynan - Title', 'BLUM-DOC', 'mb@x'], ['Temperance Allen - Title', 'ALLEN-DOC', 'ta@x']]);
   assert.deepStrictEqual(rows.map(r => r[6]), ['DYNAN-DOC', 'BLUM-DOC', 'ALLEN-DOC']);
 });
 
-check('sync keeps a Doc ID typed in by hand (modified assignment doc)', () => {
-  const rows = [['Temperance', 'Allen', '', '', 'Ivers', 2, 'MODIFIED-DOC']];
-  runSync(rows, [['Temperance Allen', 'ALLEN-STANDARD']]);
+check('sync gives the same answer on every run', () => {
+  const rows = [stu('Faith', 'Dynan', 'fd@x'), stu('Micah', 'Blum', 'mb@x')];
+  const files = [['a', 'D1', 'fd@x'], ['b', 'B1', 'mb@x']];
+  runSync(rows, files); const first = rows.map(r => r[6]);
+  runSync(rows, files.slice().reverse());
+  assert.deepStrictEqual(rows.map(r => r[6]), first);
+});
+
+check('sync keeps a hand-entered modified doc the student owns', () => {
+  const rows = [stu('Temperance', 'Allen', 'ta@x', 'MODIFIED-DOC')];
+  runSync(rows, [['Temperance Allen - Title', 'ALLEN-STANDARD', 'ta@x']], { 'MODIFIED-DOC': ['Allen modified', 'MODIFIED-DOC', 'teacher@x', ['ta@x']] });
   assert.strictEqual(rows[0][6], 'MODIFIED-DOC');
+});
+
+check('sync leaves column G alone when a student has two docs, and reports it', () => {
+  const rows = [stu('Temperance', 'Allen', 'ta@x', 'OLD')];
+  const report = runSync(rows, [['x', 'D1', 'ta@x'], ['y', 'D2', 'ta@x']]);
+  assert.strictEqual(rows[0][6], 'OLD');
+  assert.strictEqual(report[0][3], 'CHECK');
+});
+
+check('a doc two students can edit is given to neither', () => {
+  const rows = [stu('Faith', 'Dynan', 'fd@x'), stu('Micah', 'Blum', 'mb@x')];
+  runSync(rows, [['Faith Dynan - Title', 'SHARED', 'fd@x', ['mb@x']]]);
+  assert.deepStrictEqual(rows.map(r => r[6]), ['', '']);
 });
 
 if (failures) {
