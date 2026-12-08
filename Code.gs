@@ -65,6 +65,7 @@ const TASKS_CONFIG = {
 const FEEDBACK_CONFIG = [
   {
     name: "Thesis",
+    docLabel: "Draft of my thesis statement",
     checkHeader: "Send Thesis Feedback", 
     scoreHeader: "Thesis Score", 
     commentsHeader: "Thesis Extra Teacher Comments", 
@@ -72,6 +73,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Organization",
+    docLabel: "Claim/Topic Sentence 1",
     checkHeader: "Send Organization Feedback", 
     scoreHeader: "Organization (Claim) Score", 
     commentsHeader: "Organization (Claim) Comments", 
@@ -79,6 +81,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Evidence",
+    docLabel: "1st Piece of Evidence to support Claim 1",
     checkHeader: "Send Evidence Feedback", 
     scoreHeader: "Citing & integrating Evidence Score", 
     commentsHeader: "Citing & integrating Evidence Comments", 
@@ -86,6 +89,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Analysis",
+    docLabel: "Practice reasoning: Paragraph 1",
     checkHeader: "Send Analysis Feedback", 
     scoreHeader: "Analysis of Evidence Score", 
     commentsHeader: "Analysis of Evidence Comments", 
@@ -343,9 +347,14 @@ function processFeedbackForSheet(sheet, forceShowAlerts) {
             throw new Error(`No Tab ID found in Row 1, Col ${task.checkCol} for task "${task.name}".`);
           }
 
-          const tab = doc.getTab(tabId);
+          // A modified worksheet may not have the standard tab: then use the
+          // tab that holds this section's label.
+          let tab = doc.getTab(tabId);
+          if (!tab && task.docLabel) {
+            tab = allDocumentTabs(doc).find(t => findAnswerCell(t.asDocumentTab().getBody(), task.docLabel)) || null;
+          }
           if (!tab) {
-            throw new Error(`Could not find a tab with ID "${tabId}" for task "${task.name}".`);
+            throw new Error(`Could not find a tab with ID "${tabId}" (or one containing "${task.docLabel}") for task "${task.name}".`);
           }
 
           const body = tab.asDocumentTab().getBody();
@@ -416,6 +425,7 @@ function createFeedbackColumnMapping(sheet) {
     if (checkCol && scoreCol && commentsCol) {
       mappedConfig.push({
         name: config.name,
+        docLabel: config.docLabel,
         checkCol: checkCol,
         scoreCol: scoreCol,
         commentsCol: commentsCol,
@@ -621,16 +631,15 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
           throw new Error(`No Tab ID found in Row 1, Column ${task.col} for task "${task.name}".`);
         }
 
-        const tab = doc.getTab(tabId); 
-        if (!tab) {
-          throw new Error(`Could not find a tab with ID "${tabId}" for task "${task.name}".`);
+        // Look on the expected tab first, then on every other tab, so a
+        // modified version of the worksheet (different tabs) still works.
+        const content = readTaskFromDoc(doc, tabId, task);
+        if (content === null) {
+          const msg = `Couldn't find "${task.name}" in this student's doc (checked every tab).`;
+          Logger.log(`${studentName}: ${msg} (Sheet: ${activeSheetName})`);
+          sheet.getRange(i + 1, task.col).setComment(msg);
         }
 
-        const documentTab = tab.asDocumentTab(); 
-        const body = documentTab.getBody(); 
-
-        const content = task.func(body); 
-        
         // null = the label wasn't found in this doc: leave the cell alone.
         // "" = the student's answer is blank: write it, so text collected
         // earlier (for example from a wrong Doc ID) doesn't stay behind.
@@ -662,6 +671,34 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
     collected: collectedCount,
     errors: errorCount
   };
+}
+
+// --- HELPER: READ ONE TASK FROM A DOC ---
+/** Every tab in the doc, including nested child tabs. */
+function allDocumentTabs(doc) {
+  const out = [];
+  const walk = tabs => tabs.forEach(t => { out.push(t); walk(t.getChildTabs()); });
+  walk(doc.getTabs());
+  return out;
+}
+
+/**
+ * Runs task.func on the tab named in Row 1 of the class sheet, and if that tab
+ * is missing or doesn't hold the task's label, on each other tab in turn.
+ * Returns the answer text ("" if blank) or null when no tab has the label.
+ */
+function readTaskFromDoc(doc, tabId, task) {
+  const expected = tabId ? doc.getTab(tabId) : null;
+  if (expected) {
+    const content = task.func(expected.asDocumentTab().getBody());
+    if (content !== null && content !== undefined) return content;
+  }
+  for (const tab of allDocumentTabs(doc)) {
+    if (expected && tab.getId() === expected.getId()) continue;
+    const content = task.func(tab.asDocumentTab().getBody());
+    if (content !== null && content !== undefined) return content;
+  }
+  return null;
 }
 
 // --- HELPER: DOC IDS LINKED TO MORE THAN ONE STUDENT ---

@@ -126,6 +126,51 @@ check('Doc IDs on two students\' rows are reported as shared', () => {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(shared)), { 'DOC-A': ['Faith Dynan', 'Micah Blum'] });
 });
 
+check('a modified worksheet with different tab IDs is still read (label found on another tab)', () => {
+  const mkTab = (id, body) => ({ getId: () => id, asDocumentTab: () => ({ getBody: () => body }), getChildTabs: () => [] });
+  const tabs = [mkTab('t.other', makeBody([])), mkTab('t.modified-claims', bodyFor(CLAIMS))];
+  const doc = { getTab: id => tabs.find(t => t.getId() === id) || null, getTabs: () => tabs };
+  assert.strictEqual(ctx.readTaskFromDoc(doc, CLAIMS, { func: ctx.getClaim2 }), 'ANSWER t0 r3 c0');
+  assert.strictEqual(ctx.readTaskFromDoc(doc, CLAIMS, { func: ctx.getEvidence1_1 }), null);
+});
+
+// --- Update Student Information (Config.gs) ---
+function runSync(allRows, folderFiles) {
+  const written = {};
+  const sheetAll = {
+    getLastRow: () => allRows.length + 1,
+    getRange: (r, c, nr, nc) => {
+      if (nr !== undefined && c === 3) return { getValues: () => allRows.map(x => [`${x[0]} ${x[1]}`]) };
+      if (nr !== undefined) return { getValues: () => allRows.map(x => x.slice(0, 7)) };
+      return { getValue: () => allRows[r - 2][6], setValue: v => { allRows[r - 2][6] = v; written[r] = v; } };
+    },
+  };
+  const setup = { getLastRow: () => 2, getRange: () => ({ getValues: () => [['c', 'url', 'FOLDER', 'Title']] }) };
+  const files = folderFiles.map(([name, id, t]) => ({ getName: () => `${name} - Title`, getId: () => id, getLastUpdated: () => new Date(t || 0) }));
+  const it = arr => { let i = 0; return { hasNext: () => i < arr.length, next: () => arr[i++] }; };
+  const c2 = {
+    Logger: { log: () => {} }, MimeType: { GOOGLE_DOCS: 'doc' },
+    DriveApp: { getFolderById: () => ({ getFoldersByName: () => it([{ getName: () => 'Title', getFilesByType: () => it(files) }]) }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: n => n === 'All Students' ? sheetAll : setup }) },
+  };
+  vm.createContext(c2);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Config.gs'), 'utf8'), c2);
+  c2.processStudentDocs(true);
+  return written;
+}
+
+check('sync fills empty Doc IDs and replaces one that is another student\'s file', () => {
+  const rows = [['Faith', 'Dynan', '', '', 'Ivers', 2, 'BLUM-DOC'], ['Micah', 'Blum', '', '', 'Ivers', 4, ''], ['Temperance', 'Allen', '', '', 'Ivers', 2, '']];
+  runSync(rows, [['Faith Dynan', 'DYNAN-DOC'], ['Micah Blum', 'BLUM-DOC'], ['Temperance Allen', 'ALLEN-DOC']]);
+  assert.deepStrictEqual(rows.map(r => r[6]), ['DYNAN-DOC', 'BLUM-DOC', 'ALLEN-DOC']);
+});
+
+check('sync keeps a Doc ID typed in by hand (modified assignment doc)', () => {
+  const rows = [['Temperance', 'Allen', '', '', 'Ivers', 2, 'MODIFIED-DOC']];
+  runSync(rows, [['Temperance Allen', 'ALLEN-STANDARD']]);
+  assert.strictEqual(rows[0][6], 'MODIFIED-DOC');
+});
+
 if (failures) {
   console.log(`\n${failures} failed`);
   process.exit(1);

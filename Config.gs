@@ -147,12 +147,19 @@ function processStudentDocs(silentMode = false) {
   });
 
   // 2b. Write each student's own doc into Column G.
-  // A student's file is the authority: a Doc ID already in Column G is
-  // REPLACED when it isn't that student's file. Keeping the old value is how a
-  // wrong ID used to stay forever and end up on two students' rows.
+  // An empty cell is filled. A filled cell is only REPLACED when the ID in it
+  // is another student's file (by file name) from these folders: that is the
+  // wrong-doc case, and keeping it is how one ID ended up on two rows.
+  // Anything else already in Column G (e.g. a modified-assignment doc typed in
+  // by hand) is left alone.
   const TARGET_COLUMN = 7; // Column G
+  const ownerOfFile = {};
+  for (const name in filesByStudent) {
+    filesByStudent[name].forEach(f => { ownerOfFile[f.id] = name; });
+  }
   let filled = 0;
   let corrected = 0;
+  let keptManual = 0;
 
   for (const studentName in filesByStudent) {
     const candidates = filesByStudent[studentName];
@@ -166,13 +173,18 @@ function processStudentDocs(silentMode = false) {
     const existingValue = (cell.getValue() || '').toString().trim();
 
     if (existingValue === fileId) continue;
-    cell.setValue(fileId);
-    if (existingValue) {
-      corrected++;
-      Logger.log(`Row ${targetRow} (${studentName}): replaced Doc ID ${existingValue} with ${fileId}, the student's own file.`);
-    } else {
+
+    if (!existingValue) {
+      cell.setValue(fileId);
       filled++;
       Logger.log(`Row ${targetRow} (${studentName}): filled Doc ID ${fileId}.`);
+    } else if (ownerOfFile[existingValue] && ownerOfFile[existingValue] !== studentName) {
+      cell.setValue(fileId);
+      corrected++;
+      Logger.log(`Row ${targetRow} (${studentName}): replaced Doc ID ${existingValue}, which is ${ownerOfFile[existingValue]}'s file, with ${fileId}.`);
+    } else {
+      keptManual++;
+      Logger.log(`Row ${targetRow} (${studentName}): kept Doc ID ${existingValue} (not another student's file); their file in the folder is ${fileId}.`);
     }
   }
 
@@ -188,7 +200,7 @@ function processStudentDocs(silentMode = false) {
   const shared = Object.keys(idRows).filter(id => idRows[id].length > 1).map(id => idRows[id].join(' + '));
   shared.forEach(s => Logger.log(`Same Doc ID on more than one row: ${s}`));
 
-  Logger.log(`Script finished. Files processed: ${filesProcessed}. Doc IDs filled: ${filled}. Doc IDs corrected: ${corrected}. Shared Doc IDs left: ${shared.length}.`);
+  Logger.log(`Script finished. Files processed: ${filesProcessed}. Doc IDs filled: ${filled}. Doc IDs corrected: ${corrected}. Kept as entered: ${keptManual}. Shared Doc IDs left: ${shared.length}.`);
 
   // Only show alert if NOT in silent mode
   if (!silentMode) {
