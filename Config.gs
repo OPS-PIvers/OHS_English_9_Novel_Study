@@ -108,16 +108,20 @@ function processStudentDocs(silentMode = false) {
     const configRowNumber = index + 2;
     const parentFolderId = row[2] ? row[2].toString().trim() : null; // Column C
     const assignmentTitle = row[3] ? row[3].toString().trim() : null; // Column D
-    if (!parentFolderId || !assignmentTitle) {
+    const titleIsLink = !!assignmentTitle && /\/folders\/|^[-\w]{25,}$/.test(assignmentTitle);
+    if (!assignmentTitle || (!parentFolderId && !titleIsLink)) {
       Logger.log(`Skipping Assignment Setup row ${configRowNumber}: Missing Folder ID or Assignment Title.`);
       scanLog.push(`Setup row ${configRowNumber}: skipped (no folder ID or assignment title).`);
       return;
     }
     let folderCount = 0, fileCount = 0, withStudent = 0;
     try {
-      const folders = DriveApp.getFolderById(parentFolderId).getFoldersByName(assignmentTitle);
-      while (folders.hasNext()) {
-        const folder = folders.next();
+      const found = findAssignmentFolders_(parentFolderId, assignmentTitle);
+      if (!found.folders.length) {
+        scanLog.push(`Setup row ${configRowNumber}: no folder matching "${assignmentTitle}". Folders there: ${found.available.join(' | ') || '(none)'}`);
+        return;
+      }
+      for (const folder of found.folders) {
         folderCount++;
         const files = folder.getFilesByType(MimeType.GOOGLE_DOCS);
         while (files.hasNext()) {
@@ -135,7 +139,7 @@ function processStudentDocs(silentMode = false) {
           filesById[f.id] = f;
         }
       }
-      scanLog.push(`Setup row ${configRowNumber}: ${folderCount} "${assignmentTitle}" folder(s), ${fileCount} docs, ${withStudent} with a student's email on them.`);
+      scanLog.push(`Setup row ${configRowNumber}: folder "${found.folders.map(f => f.getName()).join('", "')}" (${found.how}), ${fileCount} docs, ${withStudent} with a student's email on them.`);
     } catch (e) {
       Logger.log(`CRITICAL ERROR processing Assignment Setup row ${configRowNumber} (Folder ID: ${parentFolderId}): ${e.message}`);
       scanLog.push(`Setup row ${configRowNumber}: ERROR after ${folderCount} folder(s), ${fileCount} docs: ${e.message}`);
@@ -228,6 +232,39 @@ function processStudentDocs(silentMode = false) {
     if (checks || missing) msg += `\n\nSee the "Doc ID Check" sheet for each student.`;
     SpreadsheetApp.getUi().alert(msg);
   }
+}
+
+/**
+ * The assignment folder(s) for one Assignment Setup row.
+ * Column D may be the folder's URL or ID (used as is), or a title. A title
+ * matches a subfolder of the course folder exactly first; failing that,
+ * ignoring case, punctuation and "&" vs "and"; failing that, a subfolder whose
+ * name contains the title or is contained in it. Schoology folder names don't
+ * always equal the assignment title.
+ * @return {{folders: Folder[], how: string, available: string[]}}
+ */
+function findAssignmentFolders_(parentFolderId, titleOrLink) {
+  const idMatch = titleOrLink.match(/\/folders\/([-\w]{20,})/) || titleOrLink.match(/^([-\w]{25,})$/);
+  if (idMatch) {
+    return { folders: [DriveApp.getFolderById(idMatch[1])], how: 'folder link in column D', available: [] };
+  }
+
+  const subs = [];
+  const it = DriveApp.getFolderById(parentFolderId).getFolders();
+  while (it.hasNext()) subs.push(it.next());
+  const available = subs.map(f => f.getName());
+
+  const norm = t => t.toString().toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  const want = norm(titleOrLink);
+
+  let folders = subs.filter(f => f.getName() === titleOrLink);
+  if (folders.length) return { folders, how: 'exact title', available };
+  folders = subs.filter(f => norm(f.getName()) === want);
+  if (folders.length) return { folders, how: 'title ignoring punctuation', available };
+  folders = subs.filter(f => { const n = norm(f.getName()); return n && (n.includes(want) || want.includes(n)); });
+  if (folders.length === 1) return { folders, how: 'partial title match', available };
+  if (folders.length > 1) return { folders: [], how: '', available: folders.map(f => `${f.getName()} (several match: paste the folder link in column D)`) };
+  return { folders: [], how: '', available };
 }
 
 /** "Temperance Allen - Novel Study ..." -> "temperance allen" */

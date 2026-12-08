@@ -137,7 +137,7 @@ check('a modified worksheet with different tab IDs is still read (label found on
 // --- Update Student Information (Config.gs) ---
 // rows: [First, Last, Name, Email, Teacher, Period, DocId]
 // files: [fileName, id, ownerEmail, [editorEmails]]
-function runSync(rows, files, outside = {}) {
+function runSync(rows, files, outside = {}, subfolderName = 'Title', setupTitle = 'Title') {
   const user = e => ({ getEmail: () => e });
   const mkFile = ([name, id, owner, editors = []]) => ({
     getName: () => name, getId: () => id,
@@ -151,7 +151,7 @@ function runSync(rows, files, outside = {}) {
       ? { getValues: () => rows.map(x => x.slice()) }
       : { setValue: v => { rows[r - 2][6] = v; } },
   };
-  const setup = { getLastRow: () => 2, getRange: () => ({ getValues: () => [['c', 'url', 'FOLDER', 'Title']] }) };
+  const setup = { getLastRow: () => 2, getRange: () => ({ getValues: () => [['c', 'url', 'FOLDER', setupTitle]] }) };
   const check = {
     clear() {}, setFrozenRows() {},
     getRange: (r, c, nr, nc) => ({ setValues: v => { if (r === 2 && c === 1) report = v; return { setFontWeight() {} }; }, setFontWeight() {}, setValue() {} }),
@@ -160,7 +160,7 @@ function runSync(rows, files, outside = {}) {
     Logger: { log: () => {} }, MimeType: { GOOGLE_DOCS: 'doc' },
     Session: { getActiveUser: () => ({ getEmail: () => 'me@x' }) },
     DriveApp: {
-      getFolderById: () => ({ getFoldersByName: () => it([{ getName: () => 'Title', getFilesByType: () => it(files.map(mkFile)) }]) }),
+      getFolderById: () => ({ getFolders: () => it([{ getName: () => subfolderName, getFilesByType: () => it(files.map(mkFile)) }]) }),
       getFileById: id => { if (!outside[id]) throw new Error('not found'); return mkFile(outside[id]); },
     },
     SpreadsheetApp: { getActiveSpreadsheet: () => ({
@@ -221,6 +221,14 @@ check('a doc named for one student but editable by another is not given by name'
   const rows = [stu('Micah', 'Blum', 'mb@x'), stu('Faith', 'Dynan', 'fd@x')];
   runSync(rows, [['Micah Blum - Title', 'X', 'teacher@x', ['fd@x']]]);
   assert.strictEqual(rows[0][6], '');
+});
+
+check('the assignment folder is found when its name differs from the title in punctuation or wording', () => {
+  for (const folderName of ['Novel Study Literary Analysis Essay Worksheet and Peer Self Assessment', 'Novel Study Literary Analysis Essay Worksheet & Peer/Self Assessment (P4)']) {
+    const rows = [stu('Micah', 'Blum', 'mb@x')];
+    runSync(rows, [['Micah Blum - x', 'B1', 'mb@x']], {}, folderName, 'Novel Study Literary Analysis Essay Worksheet & Peer/Self Assessment');
+    assert.strictEqual(rows[0][6], 'B1', folderName);
+  }
 });
 
 if (failures) {
