@@ -65,6 +65,7 @@ const TASKS_CONFIG = {
 const FEEDBACK_CONFIG = [
   {
     name: "Thesis",
+    docLabel: "Draft of my thesis statement",
     checkHeader: "Send Thesis Feedback", 
     scoreHeader: "Thesis Score", 
     commentsHeader: "Thesis Extra Teacher Comments", 
@@ -72,6 +73,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Organization",
+    docLabel: "Claim/Topic Sentence 1",
     checkHeader: "Send Organization Feedback", 
     scoreHeader: "Organization (Claim) Score", 
     commentsHeader: "Organization (Claim) Comments", 
@@ -79,6 +81,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Evidence",
+    docLabel: "1st Piece of Evidence to support Claim 1",
     checkHeader: "Send Evidence Feedback", 
     scoreHeader: "Citing & integrating Evidence Score", 
     commentsHeader: "Citing & integrating Evidence Comments", 
@@ -86,6 +89,7 @@ const FEEDBACK_CONFIG = [
   },
   {
     name: "Analysis",
+    docLabel: "Practice reasoning: Paragraph 1",
     checkHeader: "Send Analysis Feedback", 
     scoreHeader: "Analysis of Evidence Score", 
     commentsHeader: "Analysis of Evidence Comments", 
@@ -300,6 +304,7 @@ function processFeedbackForSheet(sheet, forceShowAlerts) {
   let pushedCount = 0;
   let errorCount = 0;
   const now = new Date(); 
+  const sharedDocs = findSharedDocIds(values, docIdCol);
 
   for (let i = START_ROW - 1; i < numRows; i++) { 
     const docId = values[i][docIdCol - 1];
@@ -307,6 +312,12 @@ function processFeedbackForSheet(sheet, forceShowAlerts) {
 
     if (!docId || docId.trim() === "") {
       continue; 
+    }
+
+    // Never push one student's scores into a doc that another student's row also points at.
+    if (flagSharedDoc(sheet, i + 1, docIdCol, docId, studentName, sharedDocs)) {
+      errorCount++;
+      continue;
     }
 
     let doc;
@@ -318,6 +329,7 @@ function processFeedbackForSheet(sheet, forceShowAlerts) {
       errorCount++;
       continue; 
     }
+    sheet.getRange(i + 1, docIdCol).clearComment(); // the doc opened and isn't shared
 
     for (const task of mappedConfig) {
       if (values[i].length < task.checkCol) continue; 
@@ -335,9 +347,14 @@ function processFeedbackForSheet(sheet, forceShowAlerts) {
             throw new Error(`No Tab ID found in Row 1, Col ${task.checkCol} for task "${task.name}".`);
           }
 
-          const tab = doc.getTab(tabId);
+          // A modified worksheet may not have the standard tab: then use the
+          // tab that holds this section's label.
+          let tab = doc.getTab(tabId);
+          if (!tab && task.docLabel) {
+            tab = allDocumentTabs(doc).find(t => findAnswerCell(t.asDocumentTab().getBody(), task.docLabel)) || null;
+          }
           if (!tab) {
-            throw new Error(`Could not find a tab with ID "${tabId}" for task "${task.name}".`);
+            throw new Error(`Could not find a tab with ID "${tabId}" (or one containing "${task.docLabel}") for task "${task.name}".`);
           }
 
           const body = tab.asDocumentTab().getBody();
@@ -408,6 +425,7 @@ function createFeedbackColumnMapping(sheet) {
     if (checkCol && scoreCol && commentsCol) {
       mappedConfig.push({
         name: config.name,
+        docLabel: config.docLabel,
         checkCol: checkCol,
         scoreCol: scoreCol,
         commentsCol: commentsCol,
@@ -580,11 +598,18 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
   let errorCount = 0;
   const tabIdRowValues = values[TAB_ID_ROW - 1]; 
 
+  const sharedDocs = findSharedDocIds(values, docIdCol);
+
   for (let i = START_ROW - 1; i < numRows; i++) {
     const docId = values[i][docIdCol - 1];
     const studentName = values[i][0] || `Row ${i + 1}`;
 
     if (!docId || docId.trim() === "") {
+      continue;
+    }
+
+    if (flagSharedDoc(sheet, i + 1, docIdCol, docId, studentName, sharedDocs)) {
+      errorCount++;
       continue;
     }
 
@@ -597,6 +622,7 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
       errorCount++;
       continue;
     }
+    sheet.getRange(i + 1, docIdCol).clearComment(); // the doc opened and isn't shared
 
     for (const task of tasksToRun) {
       try {
@@ -605,20 +631,22 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
           throw new Error(`No Tab ID found in Row 1, Column ${task.col} for task "${task.name}".`);
         }
 
-        const tab = doc.getTab(tabId); 
-        if (!tab) {
-          throw new Error(`Could not find a tab with ID "${tabId}" for task "${task.name}".`);
+        // Look on the expected tab first, then on every other tab, so a
+        // modified version of the worksheet (different tabs) still works.
+        const content = readTaskFromDoc(doc, tabId, task);
+        if (content === null) {
+          const msg = `Couldn't find "${task.name}" in this student's doc (checked every tab).`;
+          Logger.log(`${studentName}: ${msg} (Sheet: ${activeSheetName})`);
+          sheet.getRange(i + 1, task.col).setComment(msg);
         }
 
-        const documentTab = tab.asDocumentTab(); 
-        const body = documentTab.getBody(); 
-
-        const content = task.func(body); 
-        
-        if (content !== null && content !== undefined && content.trim() !== "") {
+        // null = the label wasn't found in this doc: leave the cell alone.
+        // "" = the student's answer is blank: write it, so text collected
+        // earlier (for example from a wrong Doc ID) doesn't stay behind.
+        if (content !== null && content !== undefined) {
           sheet.getRange(i + 1, task.col).setValue(content);
-          sheet.getRange(i + 1, task.col).clearComment(); 
-          collectedCount++;
+          sheet.getRange(i + 1, task.col).clearComment();
+          if (content.trim() !== "") collectedCount++;
         }
       } catch (e) {
         Logger.log(`Error processing task "${task.name}" for ${studentName}. Error: ${e.message} (Sheet: ${activeSheetName})`);
@@ -643,6 +671,80 @@ function collectData(taskKeys, sheetObject = null, forceShowAlerts = false) {
     collected: collectedCount,
     errors: errorCount
   };
+}
+
+// --- HELPER: READ ONE TASK FROM A DOC ---
+/** Every tab in the doc, including nested child tabs. */
+function allDocumentTabs(doc) {
+  const out = [];
+  const walk = tabs => tabs.forEach(t => { out.push(t); walk(t.getChildTabs()); });
+  walk(doc.getTabs());
+  return out;
+}
+
+/**
+ * Runs task.func on the tab named in Row 1 of the class sheet, and if that tab
+ * is missing or doesn't hold the task's label, on each other tab in turn.
+ * Returns the answer text ("" if blank) or null when no tab has the label.
+ */
+function readTaskFromDoc(doc, tabId, task) {
+  const expected = tabId ? doc.getTab(tabId) : null;
+  if (expected) {
+    const content = task.func(expected.asDocumentTab().getBody());
+    if (content !== null && content !== undefined) return content;
+  }
+  for (const tab of allDocumentTabs(doc)) {
+    if (expected && tab.getId() === expected.getId()) continue;
+    const content = task.func(tab.asDocumentTab().getBody());
+    if (content !== null && content !== undefined) return content;
+  }
+  return null;
+}
+
+// --- HELPER: DOC IDS LINKED TO MORE THAN ONE STUDENT ---
+/**
+ * Returns { docId: [names...] } for every Doc ID that is on more than one
+ * student's row. A shared ID means at least one of those students has someone
+ * else's doc, so collecting would copy the wrong student's work and pushing
+ * feedback would write into the wrong student's doc.
+ *
+ * Reads "All Students" (every teacher's students, one row each, which the class
+ * sheets are built from); falls back to the class sheet's own rows without it.
+ */
+function findSharedDocIds(values, docIdCol) {
+  const byId = {};
+  const add = (id, name) => {
+    const key = (id || '').toString().trim();
+    if (!key) return;
+    (byId[key] = byId[key] || []).push((name || '').toString().trim() || '(unnamed row)');
+  };
+
+  const all = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("All Students");
+  if (all && all.getLastRow() > 1) {
+    // A = First, B = Last, G = Doc ID.
+    const rows = all.getRange(2, 1, all.getLastRow() - 1, 7).getValues();
+    rows.forEach(r => add(r[6], `${r[0]} ${r[1]}`.trim()));
+  } else {
+    for (let i = START_ROW - 1; i < values.length; i++) {
+      add(values[i][docIdCol - 1], values[i][0]);
+    }
+  }
+
+  const shared = {};
+  for (const id in byId) {
+    if (byId[id].length > 1) shared[id] = byId[id];
+  }
+  return shared;
+}
+
+/** Flags a row whose Doc ID is shared. Returns true when the row must be skipped. */
+function flagSharedDoc(sheet, row, docIdCol, docId, studentName, sharedDocs) {
+  const names = sharedDocs[(docId || '').toString().trim()];
+  if (!names) return false;
+  const msg = `Skipped: this Doc ID is on more than one student's row (${names.join(', ')}), so at least one of them has the wrong doc. Fix the Doc ID in "All Students" (column G), then collect again.`;
+  Logger.log(`${studentName} (Sheet: ${sheet.getName()}): ${msg}`);
+  sheet.getRange(row, docIdCol).setComment(msg);
+  return true;
 }
 
 // --- HELPER: NORMALIZE TEXT ---
@@ -707,6 +809,8 @@ function findTableByText(body, searchText, r, c, minRows = 1) {
 }
 
 // --- HELPER: GET TEXT FROM CELL ---
+// Reads every paragraph AND list item in a cell (bulleted or numbered lines
+// are LIST_ITEMs, not PARAGRAPHs, and used to be dropped), plus nested tables.
 function getTextFromCell(cell, debugName = "Cell") {
   if (!cell) {
     return "";
@@ -718,224 +822,127 @@ function getTextFromCell(cell, debugName = "Cell") {
     for (let i = 0; i < numChildren; i++) {
       const child = cell.getChild(i);
       const childType = child.getType();
-      
-      if (childType == DocumentApp.ElementType.PARAGRAPH) {
-        const paragraph = child.asParagraph();
-        const paraText = paragraph.getText();
-        if (paraText.trim() !== "") { 
-          texts.push(paraText);
-        }
-      } else if (childType == DocumentApp.ElementType.TABLE) {
-          const nestedTable = child.asTable();
-          const numRows = nestedTable.getNumRows();
-          for (let r = 0; r < numRows; r++) {
-            const row = nestedTable.getRow(r);
-            const numCells = row.getNumCells();
-            for (let c = 0; c < numCells; c++) {
-              const nestedCellText = getTextFromCell(row.getCell(c), `${debugName}-Nested`);
-              if (nestedCellText.trim() !== "") {
-                texts.push(nestedCellText);
-              }
+
+      if (childType == DocumentApp.ElementType.TABLE) {
+        const nestedTable = child.asTable();
+        const numRows = nestedTable.getNumRows();
+        for (let r = 0; r < numRows; r++) {
+          const row = nestedTable.getRow(r);
+          const numCells = row.getNumCells();
+          for (let c = 0; c < numCells; c++) {
+            const nestedCellText = getTextFromCell(row.getCell(c), `${debugName}-Nested`);
+            if (nestedCellText.trim() !== "") {
+              texts.push(nestedCellText);
             }
           }
+        }
+      } else if (typeof child.getText === 'function') {
+        // PARAGRAPH, LIST_ITEM and any other text-bearing element.
+        const text = child.getText();
+        if (text.trim() !== "") {
+          texts.push(text);
+        }
       }
     }
-    
-    return texts.join('\n\n'); 
+
+    return texts.join('\n\n');
 
   } catch (e) {
     Logger.log(`Error in getTextFromCell for ${debugName}: ${e}`);
-    return texts.join('\n\n'); 
+    return texts.join('\n\n');
   }
 }
 
-// --- DATA PULL FUNCTIONS (MODIFIED WITH MIN ROWS CHECK) ---
+// --- HELPER: FIND THE ANSWER CELL UNDER A LABEL ---
+/**
+ * Finds the cell whose text STARTS WITH `label` (compared with normalizeText),
+ * and returns the cell directly below it, where the student writes.
+ *
+ * Cells are found by their label, not by a fixed row/column number, so a
+ * student who adds a row, or a template whose rows move, still lines up.
+ *
+ * @param {Body} body
+ * @param {string} label  e.g. "Claim/Topic Sentence 2"
+ * @param {string} answerCol  'same' = the cell under the label (same column);
+ *                            'last' = the last cell of the row below (used where
+ *                            the label row is one merged cell and the writing
+ *                            space is the right-hand column).
+ * @return {TableCell|null}
+ */
+function findAnswerCell(body, label, answerCol = 'same') {
+  const searchFor = normalizeText(label);
+  const tables = body.getTables();
+
+  for (const table of tables) {
+    const numRows = table.getNumRows();
+    for (let r = 0; r < numRows - 1; r++) {
+      const row = table.getRow(r);
+      const numCells = row.getNumCells();
+      for (let c = 0; c < numCells; c++) {
+        const cellText = normalizeText(row.getCell(c).getText());
+        if (!cellText.startsWith(searchFor)) continue;
+
+        const answerRow = table.getRow(r + 1);
+        const answerCells = answerRow.getNumCells();
+        if (answerCol === 'last') {
+          return answerRow.getCell(answerCells - 1);
+        }
+        return c < answerCells ? answerRow.getCell(c) : null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads the student's answer under `label`.
+ * Returns null when the label isn't in the doc (so the sheet is left alone),
+ * or the answer text, which may be "" when the student left it blank.
+ */
+function getAnswer(body, label, debugName, answerCol = 'same') {
+  const cell = findAnswerCell(body, label, answerCol);
+  if (!cell) {
+    const headers = logTableHeaders(body, 0, 0);
+    Logger.log(`${debugName} FAILURE: Could not find a table cell starting with '${label}'. Found headers: [${headers}]`);
+    return null;
+  }
+  return getTextFromCell(cell, debugName);
+}
+
+// --- DATA PULL FUNCTIONS ---
+// Labels as they appear in the worksheet template's tables.
 
 function getThesis(body) {
-  // Use "thesis statement" (found in screenshot)
-  // CRITICAL: Force minRows = 2 to skip the "My notes on thesis development" box (which is 1 row)
+  // Step 1 tab: "Draft of my thesis statement: ..." with the draft in the row below.
+  if (findAnswerCell(body, "Draft of my thesis statement")) {
+    return getAnswer(body, "Draft of my thesis statement", "Thesis");
+  }
+  // Older worksheet wording: a 2+ row table whose first cell mentions "thesis statement".
   const table = findTableByText(body, "thesis statement", 0, 0, 2);
-  
   if (!table) {
     const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getThesis FAILURE: Could not find 2+ row table with 'thesis statement' in cell(0,0). Found headers: [${headers}]`);
+    Logger.log(`Thesis FAILURE: Could not find the thesis table. Found headers: [${headers}]`);
     return null;
   }
-
-  // We already checked minRows=2, so we know Row 1 exists.
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(1, 0); 
-    return getTextFromCell(cell, "Thesis");
-  } 
-  return null;
+  return getTextFromCell(table.getCell(1, 0), "Thesis");
 }
 
-function getClaim1(body) {
-  // Using minRows=2 to ensure we don't grab a label or instruction box by mistake
-  const table = findTableByText(body, "Claim/Topic Sentence 1", 0, 0, 2);
-  
-  if (!table) {
-    const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getClaim1 FAILURE: Could not find 2+ row table with 'Claim/Topic Sentence 1' in cell(0,0). Found headers: [${headers}]`);
-    return null;
-  }
+function getClaim1(body) { return getAnswer(body, "Claim/Topic Sentence 1", "Claim 1"); }
+function getClaim2(body) { return getAnswer(body, "Claim/Topic Sentence 2", "Claim 2"); }
+function getClaim3(body) { return getAnswer(body, "Claim/Topic Sentence 3", "Claim 3"); }
 
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(1, 0); 
-    return getTextFromCell(cell, "Claim 1");
-  } 
-  return null;
-}
+// Step 3 tab: a 6x2 table, "1st/2nd Piece of Evidence to support Claim N" with
+// the evidence in the cell below each label.
+function getEvidence1_1(body) { return getAnswer(body, "1st Piece of Evidence to support Claim 1", "Evidence 1.1"); }
+function getEvidence1_2(body) { return getAnswer(body, "2nd Piece of Evidence to support Claim 1", "Evidence 1.2"); }
+function getEvidence2_1(body) { return getAnswer(body, "1st Piece of Evidence to support Claim 2", "Evidence 2.1"); }
+function getEvidence2_2(body) { return getAnswer(body, "2nd Piece of Evidence to support Claim 2", "Evidence 2.2"); }
+function getEvidence3_1(body) { return getAnswer(body, "1st Piece of Evidence to support Claim 3", "Evidence 3.1"); }
+function getEvidence3_2(body) { return getAnswer(body, "2nd Piece of Evidence to support Claim 3", "Evidence 3.2"); }
 
-function getClaim2(body) {
-  const table = findTableByText(body, "Claim/Topic Sentence 1", 0, 0, 2);
-  if (!table) {
-    const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getClaim2 FAILURE: Could not find 2+ row table with 'Claim/Topic Sentence 1'. Found headers: [${headers}]`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(3, 0); 
-    return getTextFromCell(cell, "Claim 2");
-  }
-  return null;
-}
-
-function getClaim3(body) {
-  const table = findTableByText(body, "Claim/Topic Sentence 1", 0, 0, 2);
-  if (!table) {
-    const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getClaim3 FAILURE: Could not find 2+ row table with 'Claim/Topic Sentence 1'. Found headers: [${headers}]`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(5, 0); 
-    return getTextFromCell(cell, "Claim 3");
-  }
-  return null;
-}
-
-function getEvidence1_1(body) {
-  const table = findTableByText(body, "evidence", 0, 0, 2); 
-  if (!table) {
-    Logger.log(`getEvidence1_1 FAILURE: Could not find 2+ row table with 'evidence 1' in cell(0,0).`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(1, 0); 
-    return getTextFromCell(cell, "Evidence 1.1");
-  }
-  return null;
-}
-
-function getEvidence1_2(body) {
-  const table = findTableByText(body, "evidence", 0, 0, 2); 
-  if (!table) {
-    Logger.log(`getEvidence1_2 FAILURE: Could not find 2+ row table with 'evidence 2' in cell(0,0).`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 0) {
-    const cell = table.getCell(1, 1); 
-    return getTextFromCell(cell, "Evidence 1.2");
-  }
-  return null;
-}
-
-function getEvidence2_1(body) {
-  const table = findTableByText(body, "evidence", 0, 1, 2); 
-  if (!table) {
-    Logger.log(`getEvidence2_1 FAILURE: Could not find 2+ row table with 'evidence 1' in cell(0,1).`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(3, 0); 
-    return getTextFromCell(cell, "Evidence 2.1");
-  }
-  return null;
-}
-
-function getEvidence2_2(body) {
-  const table = findTableByText(body, "evidence", 0, 1, 2); 
-  if (!table) {
-    Logger.log(`getEvidence2_2 FAILURE: Could not find 2+ row table with 'evidence 2' in cell(0,1).`);
-    return null;
-  }
-  if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(3, 1); 
-    return getTextFromCell(cell, "Evidence 2.2");
-  }
-  return null;
-}
-
-function getEvidence3_1(body) {
-  const table = findTableByText(body, "evidence 1", 0, 2, 2); 
-  if (!table) {
-     Logger.log(`getEvidence3_1 FAILURE: Could not find 2+ row table with 'evidence 1' in cell(0,2).`);
-     return null;
-  }
-  if (table.getRow(1).getNumCells() > 2) {
-    const cell = table.getCell(5, 0); 
-    return getTextFromCell(cell, "Evidence 3.1");
-  }
-  return null;
-}
-
-function getEvidence3_2(body) {
-  const table = findTableByText(body, "evidence 2", 0, 2, 2); 
-  if (!table) {
-     Logger.log(`getEvidence3_2 FAILURE: Could not find 2+ row table with 'evidence 2' in cell(0,2).`);
-     return null;
-  }
-  if (table.getRow(1).getNumCells() > 2) {
-    const cell = table.getCell(5, 1); 
-    return getTextFromCell(cell, "Evidence 3.2");
-  }
-  return null;
-}
-
-function getReasoning1(body) {
-  const table = findTableByText(body, "reasoning", 0, 0, 2);
-  if (!table) {
-    const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getReasoning1 FAILURE: Could not find 2+ row table with 'reasoning'. Found headers: [${headers}]`);
-    return null;
-  }
-  // CHANGED: Use column 1 (right side)
-  if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(1, 1); 
-    return getTextFromCell(cell, "Reasoning 1");
-  }
-  return null;
-}
-
-function getReasoning2(body) {
-  // Try finding via "paragraph 2" first (specific)
-  let table = findTableByText(body, "paragraph 2", 0, 0, 2);
-  
-  if (!table) {
-     const headers = logTableHeaders(body, 0, 0);
-     Logger.log(`getReasoning2 FAILURE: Could not find 2+ row table with 'paragraph 2'. Found headers: [${headers}]`);
-     return null;
-  }
-  // CHANGED: Use column 1 (right side)
-  if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(3, 1); 
-    return getTextFromCell(cell, "Reasoning 2");
-  }
-  return null;
-}
-
-function getReasoning3(body) {
-  const table = findTableByText(body, "paragraph 3", 0, 0, 2);
-  if (!table) {
-     const headers = logTableHeaders(body, 0, 0);
-     Logger.log(`getReasoning3 FAILURE: Could not find 2+ row table with 'paragraph 3'. Found headers: [${headers}]`);
-     return null;
-  }
-  // CHANGED: Use column 1 (right side)
-  if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(5, 1); 
-    return getTextFromCell(cell, "Reasoning 3");
-  }
-  return null;
-}
+// Step 4 tab: "Practice reasoning: Paragraph N" is one merged cell; the row
+// below has the Body Paragraph Checklist on the left and the student's
+// paragraph in the right-hand (last) cell.
+function getReasoning1(body) { return getAnswer(body, "Practice reasoning: Paragraph 1", "Reasoning 1", 'last'); }
+function getReasoning2(body) { return getAnswer(body, "Practice reasoning: Paragraph 2", "Reasoning 2", 'last'); }
+function getReasoning3(body) { return getAnswer(body, "Practice reasoning: Paragraph 3", "Reasoning 3", 'last'); }
