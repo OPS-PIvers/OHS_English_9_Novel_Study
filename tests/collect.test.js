@@ -154,10 +154,11 @@ function runSync(rows, files, outside = {}) {
   const setup = { getLastRow: () => 2, getRange: () => ({ getValues: () => [['c', 'url', 'FOLDER', 'Title']] }) };
   const check = {
     clear() {}, setFrozenRows() {},
-    getRange: (r, c, nr, nc) => ({ setValues: v => { if (r === 2) report = v; return { setFontWeight() {} }; }, setFontWeight() {}, setValue() {} }),
+    getRange: (r, c, nr, nc) => ({ setValues: v => { if (r === 2 && c === 1) report = v; return { setFontWeight() {} }; }, setFontWeight() {}, setValue() {} }),
   };
   const c2 = {
     Logger: { log: () => {} }, MimeType: { GOOGLE_DOCS: 'doc' },
+    Session: { getActiveUser: () => ({ getEmail: () => 'me@x' }) },
     DriveApp: {
       getFolderById: () => ({ getFoldersByName: () => it([{ getName: () => 'Title', getFilesByType: () => it(files.map(mkFile)) }]) }),
       getFileById: id => { if (!outside[id]) throw new Error('not found'); return mkFile(outside[id]); },
@@ -206,6 +207,20 @@ check('a doc two students can edit is given to neither', () => {
   const rows = [stu('Faith', 'Dynan', 'fd@x'), stu('Micah', 'Blum', 'mb@x')];
   runSync(rows, [['Faith Dynan - Title', 'SHARED', 'fd@x', ['mb@x']]]);
   assert.deepStrictEqual(rows.map(r => r[6]), ['', '']);
+});
+
+check('with no student email on a doc, a single doc named for the student is used', () => {
+  const rows = [stu('Micah', 'Blum', 'mb@x'), stu('Faith', 'Dynan', 'fd@x')];
+  const report = runSync(rows, [['Micah Blum - Title', 'B1', 'teacher@x'], ['Faith Dynan - Title', 'F1', 'teacher@x'], ['Faith Dynan - Title', 'F2', 'teacher@x']]);
+  assert.strictEqual(rows[0][6], 'B1');
+  assert.strictEqual(rows[1][6], '');
+  assert.strictEqual(report.find(r => r[0] === 'Faith Dynan')[3], 'CHECK');
+});
+
+check('a doc named for one student but editable by another is not given by name', () => {
+  const rows = [stu('Micah', 'Blum', 'mb@x'), stu('Faith', 'Dynan', 'fd@x')];
+  runSync(rows, [['Micah Blum - Title', 'X', 'teacher@x', ['fd@x']]]);
+  assert.strictEqual(rows[0][6], '');
 });
 
 if (failures) {

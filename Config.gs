@@ -102,6 +102,7 @@ function processStudentDocs(silentMode = false) {
   const configData = configSheet.getRange(2, 1, lastConfigRow - 1, 4).getValues();
   const filesById = {};
   let filesProcessed = 0;
+  const scanLog = []; // one line per Assignment Setup row, shown on the Doc ID Check sheet
 
   configData.forEach((row, index) => {
     const configRowNumber = index + 2;
@@ -109,41 +110,48 @@ function processStudentDocs(silentMode = false) {
     const assignmentTitle = row[3] ? row[3].toString().trim() : null; // Column D
     if (!parentFolderId || !assignmentTitle) {
       Logger.log(`Skipping Assignment Setup row ${configRowNumber}: Missing Folder ID or Assignment Title.`);
+      scanLog.push(`Setup row ${configRowNumber}: skipped (no folder ID or assignment title).`);
       return;
     }
+    let folderCount = 0, fileCount = 0, withStudent = 0;
     try {
       const folders = DriveApp.getFolderById(parentFolderId).getFoldersByName(assignmentTitle);
-      if (!folders.hasNext()) {
-        Logger.log(`Assignment folder not found: "${assignmentTitle}" in parent folder ID "${parentFolderId}" (Assignment Setup row ${configRowNumber})`);
-        return;
-      }
       while (folders.hasNext()) {
         const folder = folders.next();
+        folderCount++;
         const files = folder.getFilesByType(MimeType.GOOGLE_DOCS);
         while (files.hasNext()) {
           const file = files.next();
+          fileCount++;
           if (filesById[file.getId()]) continue;
           filesProcessed++;
-          filesById[file.getId()] = {
+          const f = {
             id: file.getId(),
             name: file.getName(),
             folder: folder.getName(),
             students: studentsOnFile_(file, studentByEmail)
           };
+          if (f.students.length) withStudent++;
+          filesById[f.id] = f;
         }
       }
+      scanLog.push(`Setup row ${configRowNumber}: ${folderCount} "${assignmentTitle}" folder(s), ${fileCount} docs, ${withStudent} with a student's email on them.`);
     } catch (e) {
       Logger.log(`CRITICAL ERROR processing Assignment Setup row ${configRowNumber} (Folder ID: ${parentFolderId}): ${e.message}`);
+      scanLog.push(`Setup row ${configRowNumber}: ERROR after ${folderCount} folder(s), ${fileCount} docs: ${e.message}`);
     }
   });
 
   // Each student's docs: the ones only they (of all students) own or edit.
   const docsOf = {};
+  const namedFor = {}; // fallback: "first last" -> files named "[First] [Last] - ..."
   for (const id in filesById) {
     const f = filesById[id];
     if (f.students.length === 1) {
       (docsOf[f.students[0].email] = docsOf[f.students[0].email] || []).push(f);
     }
+    const n = fileStudentName_(f.name);
+    (namedFor[n] = namedFor[n] || []).push(f);
   }
 
   // 3. Decide column G for each student and write the report.
@@ -153,6 +161,12 @@ function processStudentDocs(silentMode = false) {
   students.forEach(st => {
     const mine = st.email ? (docsOf[st.email] || []) : [];
     let action, newId = st.docId, note = '';
+
+    // No doc carries this student's email (sharing hidden from whoever runs
+    // this, or the student isn't an editor): fall back to the file name, but
+    // only a doc named for them that no OTHER student's email is on.
+    const byName = mine.length ? [] : (namedFor[st.name.toLowerCase()] || [])
+      .filter(f => f.students.length === 0 || (f.students.length === 1 && f.students[0].email === st.email));
 
     if (st.docId && docBelongsTo_(st.docId, st, filesById, studentByEmail)) {
       action = 'kept';
@@ -168,9 +182,21 @@ function processStudentDocs(silentMode = false) {
     } else if (mine.length > 1) {
       action = 'CHECK';
       note = `${mine.length} docs in the folders belong to this student: ${mine.map(f => `"${f.name}" (${f.id})`).join(', ')}. Column G left as it is; paste the right one in by hand.`;
+    } else if (st.docId && byName.some(f => f.id === st.docId)) {
+      action = 'kept';
+      note = 'Doc in column G is named for this student (no student email found on it).';
+    } else if (byName.length === 1) {
+      newId = byName[0].id;
+      action = st.docId ? 'corrected (by name)' : 'filled (by name)';
+      note = `"${byName[0].name}" (matched by file name; no student email found on it).` + (st.docId ? ` Was ${st.docId}.` : '');
+      allStudentsSheet.getRange(st.row, 7).setValue(newId);
+      if (st.docId) corrected++; else filled++;
+    } else if (byName.length > 1) {
+      action = 'CHECK';
+      note = `${byName.length} docs are named for this student: ${byName.map(f => `"${f.name}" (${f.id})`).join(', ')}. Column G left as it is; paste the right one in by hand.`;
     } else {
       action = st.docId ? 'CHECK' : 'missing';
-      const named = Object.values(filesById).filter(f => f.name.split(' - ')[0].replace(/\s+/g, ' ').trim().toLowerCase() === st.name.toLowerCase());
+      const named = namedFor[st.name.toLowerCase()] || [];
       note = 'No doc in the assignment folders is owned or editable by ' + (st.email || '(no email)') + '.';
       if (named.length) {
         note += ` Named for this student: ${named.map(f => `"${f.name}" (${f.id}, students on it: ${f.students.map(s => s.name).join(', ') || 'none'})`).join(', ')}.`;
@@ -191,7 +217,7 @@ function processStudentDocs(silentMode = false) {
     }
   });
 
-  writeDocCheckSheet_(ss, report);
+  writeDocCheckSheet_(ss, report, scanLog);
 
   const checks = report.filter(r => r[3] === 'CHECK' || r[3] === 'SHARED').length;
   const missing = report.filter(r => r[3] === 'missing').length;
@@ -202,6 +228,11 @@ function processStudentDocs(silentMode = false) {
     if (checks || missing) msg += `\n\nSee the "Doc ID Check" sheet for each student.`;
     SpreadsheetApp.getUi().alert(msg);
   }
+}
+
+/** "Temperance Allen - Novel Study ..." -> "temperance allen" */
+function fileStudentName_(fileName) {
+  return fileName.split(' - ')[0].replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /** Students (from All Students) who own or can edit this file. */
@@ -240,15 +271,16 @@ function docBelongsTo_(docId, st, filesById, studentByEmail) {
 }
 
 /** Writes (or rewrites) the "Doc ID Check" sheet: one row per student. */
-function writeDocCheckSheet_(ss, report) {
+function writeDocCheckSheet_(ss, report, scanLog = []) {
   let sh = ss.getSheetByName('Doc ID Check');
   if (!sh) sh = ss.insertSheet('Doc ID Check');
   sh.clear();
   const header = ['Student', 'Email', 'All Students row', 'Result', 'Doc ID before', 'Doc ID now', 'Details'];
-  const order = { SHARED: 0, CHECK: 1, missing: 2, corrected: 3, filled: 4, kept: 5 };
-  const rows = report.slice().sort((a, b) => (order[a[3]] - order[b[3]]) || (a[2] - b[2]));
+  const order = { SHARED: 0, CHECK: 1, missing: 2, corrected: 3, 'corrected (by name)': 3, filled: 4, 'filled (by name)': 4, kept: 5 };
+  const rows = report.slice().sort((a, b) => ((order[a[3]] ?? 9) - (order[b[3]] ?? 9)) || (a[2] - b[2]));
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(rows);
   sh.setFrozenRows(1);
-  sh.getRange(1, 8).setValue(`Last run: ${new Date()}`);
+  sh.getRange(1, 9).setValue(`Last run: ${new Date()} by ${Session.getActiveUser().getEmail() || 'unknown'}`);
+  if (scanLog.length) sh.getRange(2, 9, scanLog.length, 1).setValues(scanLog.map(l => [l]));
 }
