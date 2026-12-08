@@ -281,6 +281,8 @@ function writeDocCheckSheet_(ss, report, scanLog = []) {
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(rows);
   sh.setFrozenRows(1);
-  sh.getRange(1, 9).setValue(`Last run: ${new Date()} by ${Session.getActiveUser().getEmail() || 'unknown'}`);
+  let who = '';
+  try { who = Session.getActiveUser().getEmail(); } catch (e) { /* needs a scope this script may not have */ }
+  sh.getRange(1, 9).setValue(`Last run: ${new Date()}${who ? ' by ' + who : ''}`);
   if (scanLog.length) sh.getRange(2, 9, scanLog.length, 1).setValues(scanLog.map(l => [l]));
 }
