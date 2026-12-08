@@ -894,15 +894,15 @@ function getEvidence3_2(body) {
 }
 
 function getReasoning1(body) {
-  const table = findTableByText(body, "reasoning", 0, 0, 2);
+  const table = findTableByText(body, "Practice reasoning", 0, 0, 2);
   if (!table) {
     const headers = logTableHeaders(body, 0, 0);
-    Logger.log(`getReasoning1 FAILURE: Could not find 2+ row table with 'reasoning'. Found headers: [${headers}]`);
+    Logger.log(`getReasoning1 FAILURE: Could not find 2+ row table with 'Practice reasoning'. Found headers: [${headers}]`);
     return null;
   }
   // CHANGED: Use column 1 (right side)
   if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(1, 1); 
+    const cell = table.getCell(1, 3); 
     return getTextFromCell(cell, "Reasoning 1");
   }
   return null;
@@ -910,31 +910,31 @@ function getReasoning1(body) {
 
 function getReasoning2(body) {
   // Try finding via "paragraph 2" first (specific)
-  let table = findTableByText(body, "paragraph 2", 0, 0, 2);
+  let table = findTableByText(body, "Practice reasoning", 0, 0, 2);
   
   if (!table) {
      const headers = logTableHeaders(body, 0, 0);
-     Logger.log(`getReasoning2 FAILURE: Could not find 2+ row table with 'paragraph 2'. Found headers: [${headers}]`);
+     Logger.log(`getReasoning2 FAILURE: Could not find 2+ row table with 'Practice reasoning'. Found headers: [${headers}]`);
      return null;
   }
   // CHANGED: Use column 1 (right side)
   if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(3, 1); 
+    const cell = table.getCell(3, 3); 
     return getTextFromCell(cell, "Reasoning 2");
   }
   return null;
 }
 
 function getReasoning3(body) {
-  const table = findTableByText(body, "paragraph 3", 0, 0, 2);
+  const table = findTableByText(body, "Practice reasoning", 0, 0, 2);
   if (!table) {
      const headers = logTableHeaders(body, 0, 0);
-     Logger.log(`getReasoning3 FAILURE: Could not find 2+ row table with 'paragraph 3'. Found headers: [${headers}]`);
+     Logger.log(`getReasoning3 FAILURE: Could not find 2+ row table with 'Practice reasoning'. Found headers: [${headers}]`);
      return null;
   }
   // CHANGED: Use column 1 (right side)
   if (table.getRow(1).getNumCells() > 1) {
-    const cell = table.getCell(5, 1); 
+    const cell = table.getCell(5, 3); 
     return getTextFromCell(cell, "Reasoning 3");
   }
   return null;
