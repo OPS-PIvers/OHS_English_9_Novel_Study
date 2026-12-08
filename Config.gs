@@ -78,7 +78,7 @@ function processStudentDocs(silentMode = false) {
       if (name) {
         // Store the name as the key and the actual row number as the value
         // index is 0-based, and we started at row 2, so (index + 2) is the row number.
-        studentNameMap[name.toString().trim().toLowerCase()] = index + 2; 
+        studentNameMap[name.toString().replace(/\s+/g, " ").trim().toLowerCase()] = index + 2; 
       }
     });
   }
@@ -95,7 +95,10 @@ function processStudentDocs(silentMode = false) {
   // Get all config data (Col A to D) from row 2 to the end
   const configData = configSheet.getRange(2, 1, lastConfigRow - 1, 4).getValues();
   let filesProcessed = 0;
-  let updatesMade = 0;
+
+  // 2a. Find every student's doc first: { "first last": [{ id, name, updated }] }.
+  // Files are named "[First] [Last] - [Assignment Title]".
+  const filesByStudent = {};
 
   configData.forEach((row, index) => {
     const configRowNumber = index + 2;
@@ -109,68 +112,90 @@ function processStudentDocs(silentMode = false) {
     }
 
     try {
-      // Access the parent folder
       const parentFolder = DriveApp.getFolderById(parentFolderId);
-      
-      // Find the assignment subfolder by name
       const assignmentFolders = parentFolder.getFoldersByName(assignmentTitle);
 
-      if (assignmentFolders.hasNext()) {
-        const assignmentFolder = assignmentFolders.next();
-        
-        // Process all Google Docs in this subfolder
-        const files = assignmentFolder.getFilesByType(MimeType.GOOGLE_DOCS);
-        
-        while (files.hasNext()) {
-          filesProcessed++;
-          const file = files.next();
-          const fileName = file.getName();
-          
-          // Parse name: "[Student First] [Student Last] - [Assignment Title] Google Docs"
-          const nameParts = fileName.split(' - ');
-          
-          if (nameParts.length > 0) {
-            const studentName = nameParts[0].toString().trim().toLowerCase();
-            const fileId = file.getId();
-            
-            // 3. Find match in "All Students" map and update sheet
-            if (studentNameMap.hasOwnProperty(studentName)) {
-              const targetRow = studentNameMap[studentName];
-              
-              // Column G has index 7
-              const TARGET_COLUMN = 7; 
-              
-              // Check the value in Column G to see if it's already filled
-              const existingValue = allStudentsSheet.getRange(targetRow, TARGET_COLUMN).getValue();
-              
-              if (!existingValue) {
-                // Write the Doc ID to Column G only if the cell is currently empty
-                allStudentsSheet.getRange(targetRow, TARGET_COLUMN).setValue(fileId);
-                updatesMade++;
-                Logger.log(`Updated Row ${targetRow} (Column G) for ${nameParts[0]} with Doc ID: ${fileId}`);
-              } else {
-                // Log that we skipped an update because data was already present
-                // Logger.log(`Preserved existing Doc ID for ${nameParts[0]} in Row ${targetRow}.`);
-              }
-            } else {
-              Logger.log(`Student not found in "All Students" list for file: "${fileName}" (Parsed name: "${nameParts[0].trim()}")`);
-            }
-          } else {
-            Logger.log(`File name format incorrect, could not parse name: "${fileName}" in folder "${assignmentFolder.getName()}"`);
-          }
-        }
-      } else {
+      if (!assignmentFolders.hasNext()) {
         Logger.log(`Assignment folder not found: "${assignmentTitle}" in parent folder ID "${parentFolderId}" (Assignment Setup row ${configRowNumber})`);
+        return;
+      }
+      const assignmentFolder = assignmentFolders.next();
+      const files = assignmentFolder.getFilesByType(MimeType.GOOGLE_DOCS);
+
+      while (files.hasNext()) {
+        filesProcessed++;
+        const file = files.next();
+        const fileName = file.getName();
+        const studentName = fileName.split(' - ')[0].replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!studentName) {
+          Logger.log(`File name format incorrect, could not parse name: "${fileName}" in folder "${assignmentFolder.getName()}"`);
+          continue;
+        }
+        if (!studentNameMap.hasOwnProperty(studentName)) {
+          Logger.log(`Student not found in "All Students" list for file: "${fileName}" (Parsed name: "${studentName}")`);
+          continue;
+        }
+        (filesByStudent[studentName] = filesByStudent[studentName] || []).push({
+          id: file.getId(),
+          name: fileName,
+          updated: file.getLastUpdated()
+        });
       }
     } catch (e) {
       Logger.log(`CRITICAL ERROR processing Assignment Setup row ${configRowNumber} (Folder ID: ${parentFolderId}): ${e.message}`);
     }
   });
 
-  Logger.log(`Script finished. Files processed: ${filesProcessed}. Doc IDs updated: ${updatesMade}.`);
-  
+  // 2b. Write each student's own doc into Column G.
+  // A student's file is the authority: a Doc ID already in Column G is
+  // REPLACED when it isn't that student's file. Keeping the old value is how a
+  // wrong ID used to stay forever and end up on two students' rows.
+  const TARGET_COLUMN = 7; // Column G
+  let filled = 0;
+  let corrected = 0;
+
+  for (const studentName in filesByStudent) {
+    const candidates = filesByStudent[studentName];
+    if (candidates.length > 1) {
+      candidates.sort((a, b) => b.updated - a.updated);
+      Logger.log(`${candidates.length} docs found for "${studentName}"; using the most recently edited: "${candidates[0].name}" (${candidates[0].id}). Others: ${candidates.slice(1).map(c => c.id).join(', ')}`);
+    }
+    const fileId = candidates[0].id;
+    const targetRow = studentNameMap[studentName];
+    const cell = allStudentsSheet.getRange(targetRow, TARGET_COLUMN);
+    const existingValue = (cell.getValue() || '').toString().trim();
+
+    if (existingValue === fileId) continue;
+    cell.setValue(fileId);
+    if (existingValue) {
+      corrected++;
+      Logger.log(`Row ${targetRow} (${studentName}): replaced Doc ID ${existingValue} with ${fileId}, the student's own file.`);
+    } else {
+      filled++;
+      Logger.log(`Row ${targetRow} (${studentName}): filled Doc ID ${fileId}.`);
+    }
+  }
+
+  // 3. Report Doc IDs that are still on more than one student's row.
+  const lastRow = allStudentsSheet.getLastRow();
+  const idRows = {};
+  if (lastRow > 1) {
+    allStudentsSheet.getRange(2, 1, lastRow - 1, 7).getValues().forEach((r, i) => {
+      const id = (r[6] || '').toString().trim();
+      if (id) (idRows[id] = idRows[id] || []).push(`${r[0]} ${r[1]} (row ${i + 2})`);
+    });
+  }
+  const shared = Object.keys(idRows).filter(id => idRows[id].length > 1).map(id => idRows[id].join(' + '));
+  shared.forEach(s => Logger.log(`Same Doc ID on more than one row: ${s}`));
+
+  Logger.log(`Script finished. Files processed: ${filesProcessed}. Doc IDs filled: ${filled}. Doc IDs corrected: ${corrected}. Shared Doc IDs left: ${shared.length}.`);
+
   // Only show alert if NOT in silent mode
   if (!silentMode) {
-    SpreadsheetApp.getUi().alert(`Sync complete. Processed ${filesProcessed} files and made ${updatesMade} updates (only filling empty cells in Column G). Check logs for details.`);
+    let msg = `Sync complete. Checked ${filesProcessed} files.\n\nDoc IDs filled in: ${filled}\nDoc IDs corrected (a student had someone else's doc): ${corrected}`;
+    if (shared.length) {
+      msg += `\n\nThese students still share one Doc ID, so their work will be skipped until it's fixed in Column G:\n- ${shared.join('\n- ')}`;
+    }
+    SpreadsheetApp.getUi().alert(msg);
   }
 }
